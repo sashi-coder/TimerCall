@@ -1,5 +1,6 @@
 #include <Arduino.h>
 #include "TimerCall.h"
+#include "timercall_time.h"
 
 void TimerCall::add(TimerCall::TimerCallFunction f, String name, unsigned long intervalMs) {
 
@@ -58,14 +59,16 @@ void TimerCall::addStasticsFunction(TimerCall::TimerCallStatFunction f,  String 
 }
 
 void TimerCall::forceOnce() {
+    unsigned long nowMillis = millis();
     for (auto it = this->tasks.begin(), e = this->tasks.end(); it != e; ++it) {
-        this->runTask(*it);
+        this->runTask(*it, nowMillis);
     }
 };
 
 void TimerCall::forceRunStasticsOnce() {
+    unsigned long nowMillis = millis();
     for (auto it = this->statTasks.begin(), e = this->statTasks.end(); it != e; ++it) {
-        this->runStatTask(*it);
+        this->runStatTask(*it, nowMillis);
     }
 };
 
@@ -73,22 +76,22 @@ IRAM_ATTR void TimerCall::loop() {
     // startされていないなら何もしない
     if (!this->started) return;
 
-    // millisのオーバーフローしても大丈夫なコードにした。
-    // https://garretlab.web.fc2.com/arduino/lab/millis/
+    // Wraparound-safe scheduling math (TIMERCALL-LLR-0007): the due-check
+    // is delegated to timercall_is_due(), which uses unsigned subtraction
+    // so it stays correct across a millis() rollover from 0xFFFFFFFF to
+    // 0x00000000. See src/timercall_time.h and
+    // test/native/test_timer_overflow.c for the verified implementation.
+    unsigned long nowMillis = millis();
+
     for (auto it = this->tasks.begin(), e = this->tasks.end(); it != e; ++it) {
-        unsigned long nowMillis = millis();
-        unsigned long elapsedMillis = nowMillis - it->info.lastExecMills;
-        // Serial.println("now=" + String(nowMillis) + " elapsed=" + String(elapsedMillis) + " lastExec = " + String(it->info.lastExecMills));
-        if (it->info.interval < elapsedMillis) {
-            this->runTask(*it);
+        if (timercall_is_due((uint32_t)nowMillis, (uint32_t)it->info.lastExecMills, (uint32_t)it->info.interval)) {
+            this->runTask(*it, nowMillis);
         }
     }
 
     for (auto it = this->statTasks.begin(), e = this->statTasks.end(); it != e; ++it) {
-        unsigned long nowMillis = millis();
-        unsigned long elapsedMillis = nowMillis - it->info.lastExecMills;
-        if (it->info.interval < elapsedMillis) {
-            this->runStatTask(*it);
+        if (timercall_is_due((uint32_t)nowMillis, (uint32_t)it->info.lastExecMills, (uint32_t)it->info.interval)) {
+            this->runStatTask(*it, nowMillis);
         }
     }
 };
@@ -108,14 +111,25 @@ void TimerCall::updateInfo(TimerCall::TimerCallTaskInfo& info, unsigned long bef
     info.callCount++;
 };
 
-void TimerCall::runTask(TimerCall::TimerCallTask& task) {
-    unsigned beforeExecMillis = millis();
+void TimerCall::runTask(TimerCall::TimerCallTask& task, unsigned long now) {
+    unsigned long beforeExecMillis = millis();
     task.func();
     this->updateInfo(task.info, beforeExecMillis, millis());
+
+    // Store the last-fired timestamp using the same `now` value that was
+    // used by loop()/forceOnce() to decide this task was due, so the next
+    // due-check and this stored timestamp share one consistent time base
+    // (TIMERCALL-LLR-0007), rather than drifting by the callback's own
+    // execution time.
+    task.info.lastExecMills = now;
 }
 
-void TimerCall::runStatTask(TimerCall::TimerCallStatTask& statTask) {
-    unsigned beforeExecMillis = millis();
+void TimerCall::runStatTask(TimerCall::TimerCallStatTask& statTask, unsigned long now) {
+    unsigned long beforeExecMillis = millis();
     statTask.statFunc(this->tasks);
     this->updateInfo(statTask.info, beforeExecMillis, millis());
+
+    // See runTask(): keep the last-fired timestamp aligned with the `now`
+    // used for the due-check (TIMERCALL-LLR-0007).
+    statTask.info.lastExecMills = now;
 }
