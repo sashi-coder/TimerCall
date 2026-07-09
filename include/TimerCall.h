@@ -69,6 +69,10 @@ class TimerCall
         void updateInfo(TimerCall::TimerCallTaskInfo &info, unsigned long beforeExecMillis, unsigned long nowMillis);
 
     private:
-        void runTask(TimerCall::TimerCallTask& task);
-        void runStatTask(TimerCall::TimerCallStatTask& statTask);
+        // `now` is the millis() sample used by loop() to decide the task
+        // was due; it is also stored as the new last-fired timestamp so
+        // the due-check and the stored timestamp share one time base
+        // (TIMERCALL-LLR-0007).
+        void runTask(TimerCall::TimerCallTask& task, unsigned long now);
+        void runStatTask(TimerCall::TimerCallStatTask& statTask, unsigned long now);
 };
